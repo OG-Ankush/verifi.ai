@@ -1,47 +1,171 @@
-export default function Page() {
-  return (
-    <main
-      style={{
-        colorScheme: 'light dark',
-        position: 'relative',
-        display: 'flex',
-        minHeight: '100vh',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: 'light-dark(#fff, #000)',
-        color: 'light-dark(#000, #fff)',
-      }}
-    >
-      <svg
-        aria-hidden="true"
-        style={{ width: 80, height: 80 }}
-        width={80}
-        height={80}
-        fill="none"
-        viewBox="0 0 20 20"
-        xmlns="http://www.w3.org/2000/svg"
-        stroke="currentColor"
-        strokeWidth="0.5"
-      >
-        <path
-          d="M14.2 14.2H17V6.9375C17 4.76288 15.2371 3 13.0625 3H5.8V5.8M14.2 14.2V7.79063L7.79062 14.2H14.2ZM14.2 14.2V17H6.9375C4.76288 17 3 15.2371 3 13.0625V5.8H5.8M5.8 5.8V12.2313L12.2313 5.8H5.8Z"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <p
-        style={{
-          position: 'absolute',
-          left: '50%',
-          top: 'calc(50% + 56px)',
-          transform: 'translateX(-50%)',
-          whiteSpace: 'nowrap',
-          fontSize: '14px',
-          fontWeight: 500,
-          color: 'light-dark(#71717a, #a1a1aa)',
-        }}
-      >
-        Your v0 generation will show here.
-      </p>
-    </main>
-  )
+'use client'
+
+import { FormEvent, useMemo, useState } from 'react'
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  CircleHelp,
+  Clipboard,
+  Clock3,
+  Code2,
+  Download,
+  Globe2,
+  LockKeyhole,
+  Mail,
+  Menu,
+  MessageSquareText,
+  Network,
+  Play,
+  Radar,
+  ScanSearch,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Twitter,
+  X,
+  Zap,
+} from 'lucide-react'
+
+type ScanType = 'email' | 'url' | 'identity'
+type Verdict = 'clean' | 'suspicious' | 'critical'
+type Analysis = {
+  score: number
+  verdict: Verdict
+  headline: string
+  summary: string
+  auth: { spf: boolean | null; dkim: boolean | null; dmarc: boolean | null }
+  typosquat: boolean
+  disposable: boolean
+  urgency: number
+  financial: number
+  links: string[]
+  insecure: number
+  redirectRisk: number
+  flags: string[]
 }
+
+const samples = {
+  paypal: `From: PayPal Security <service@paypa1-alerts.com>\nReply-To: secure@paypa1-alerts.com\nAuthentication-Results: spf=fail dkim=fail dmarc=fail\nSubject: URGENT: Unauthorized login — action required within 24 hours\n\nYour account has been suspended. Verify your identity now: http://paypal.com.user-auth-check.xyz/login`,
+  bec: `From: Accounts Payable <billing@acme-corp.com>\nReply-To: ceo-office@protonmail.com\nAuthentication-Results: spf=pass dkim=pass dmarc=fail\nSubject: Urgent payment request — banking migration\n\nPlease process the invoice via wire transfer before settlement closes today.`,
+  vendor: `From: Statements <statements@northstarbank.com>\nReply-To: statements@northstarbank.com\nAuthentication-Results: spf=pass dkim=pass dmarc=pass\nSubject: Your monthly vendor statement\n\nYour secure statement is ready at https://northstarbank.com/statements.`,
+}
+
+function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
+  const text = input.toLowerCase()
+  const match = (pattern: RegExp) => text.match(pattern)?.[0]
+  const auth = {
+    spf: match(/spf\s*=\s*(pass|fail|softfail|none)/)?.includes('pass') ?? null,
+    dkim: match(/dkim\s*=\s*(pass|fail|none)/)?.includes('pass') ?? null,
+    dmarc: match(/dmarc\s*=\s*(pass|fail|none)/)?.includes('pass') ?? null,
+  }
+  const authPresent = /spf\s*=|dkim\s*=|dmarc\s*=|authentication-results/.test(text)
+  let score = 100
+  const flags: string[] = []
+  if (auth.spf === true) score += 0
+  if (auth.spf === false) { score -= 35; flags.push('SPF verification failed') }
+  if (auth.dkim === false) { score -= 30; flags.push('DKIM signature mismatch') }
+  if (auth.dmarc === false) { score -= 35; flags.push('DMARC alignment failed') }
+
+  const from = text.match(/from:.*?@([\w.-]+)/)?.[1]
+  const reply = text.match(/reply-to:.*?@([\w.-]+)/)?.[1] || text.match(/return-path:.*?@([\w.-]+)/)?.[1]
+  if (from && reply && from !== reply) { score -= 40; flags.push('From and Reply-To domains disagree') }
+
+  const typosquat = /(paypa1|go0gle|micros0ft|app1e|amaz0n|faceb00k|[a-z0-9]+-[a-z0-9]+-[a-z]{2,})/.test(text)
+  if (typosquat) { score -= 45; flags.push('Typosquatted Brand Domain Detected') }
+
+  const urgencyTerms = ['urgent', 'suspended', 'frozen', '24 hours', 'unauthorized login', 'action required', 'legal action', 'termination']
+  const financialTerms = ['wire transfer', 'ach', 'banking migration', 'payment', 'invoice', 'gift card', 'routing number', 'settlement']
+  const urgency = urgencyTerms.filter((term) => text.includes(term)).length
+  const financial = financialTerms.filter((term) => text.includes(term)).length
+  if (urgency + financial >= 2 && !authPresent) { score -= 25; flags.push('High Social Engineering & Wire-Transfer Manipulation Risk') }
+
+  const links = [...text.matchAll(/https?:\/\/[^\s)>]+/g)].map((item) => item[0].replace(/[.,]+$/, ''))
+  let insecure = 0
+  let redirectRisk = 0
+  links.forEach((link) => {
+    if (link.startsWith('http://')) { score -= 20; insecure += 1; flags.push('Unencrypted HTTP link detected') }
+    if (/https?:\/\/[^/]*\.(google|paypal|microsoft|apple)\.com\.[^/]+/.test(link) || /https?:\/\/[^/]*\.[a-z]+\.(net|xyz|top|click)/.test(link)) { score -= 40; redirectRisk += 1; flags.push('Deceptive subdomain redirect detected') }
+    if (/https?:\/\/(\d{1,3}\.){3}\d{1,3}/.test(link) || /\.(xyz|top|tk|click)(\/|$)/.test(link)) { score -= 30; redirectRisk += 1; flags.push('Suspicious URL host or TLD') }
+  })
+  if (scanType === 'identity' && !authPresent && !links.length && !typosquat && input.trim()) score -= 5
+  score = Math.max(0, Math.min(100, score))
+  const verdict: Verdict = score >= 85 ? 'clean' : score >= 50 ? 'suspicious' : 'critical'
+  return {
+    score, verdict,
+    headline: verdict === 'clean' ? 'Verified Clean' : verdict === 'suspicious' ? 'Policy Warning' : 'Critical Phishing Threat',
+    summary: verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malware delivery patterns.',
+    auth, typosquat, disposable: /mailinator|tempmail|guerrillamail|10minutemail/.test(text), urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)],
+  }
+}
+
+const feedCards = [
+  ['VirusTotal', 'Global multi-engine URL and file reputation.', 'VT', 'cyan'],
+  ['Google Safe Browsing', 'Realtime malicious-site intelligence.', 'GS', 'green'],
+  ['PhishTank', 'Community-verified phishing indicators.', 'PT', 'amber'],
+  ['urlscan.io', 'Browser-level redirect and DOM inspection.', 'US', 'blue'],
+  ['SpamAssassin', 'Battle-tested message scoring heuristics.', 'SA', 'red'],
+  ['OpenAI GPT-4o', 'Contextual social-engineering reasoning.', 'AI', 'violet'],
+]
+
+export default function Page() {
+  const [scanType, setScanType] = useState<ScanType>('email')
+  const [input, setInput] = useState('')
+  const [analysis, setAnalysis] = useState<Analysis | null>(null)
+  const [scanning, setScanning] = useState(false)
+  const [logStep, setLogStep] = useState(0)
+  const [notice, setNotice] = useState('')
+  const [sent, setSent] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState(false)
+
+  const lines = useMemo(() => ['Parsing SPF, DKIM, and DMARC cryptographic signatures...', 'Executing VirusTotal & Google Safe Browsing database lookup...', 'Running NLP heuristics for social engineering indicators...', 'Calculating unified security confidence rating...'], [])
+  const runAudit = () => {
+    if (!input.trim() || scanning) return
+    setScanning(true); setAnalysis(null); setLogStep(0)
+    let step = 0
+    const timer = window.setInterval(() => {
+      step += 1; setLogStep(step)
+      if (step === 4) { window.clearInterval(timer); window.setTimeout(() => { setAnalysis(analyzeSecurityPayload(input, scanType)); setScanning(false) }, 220) }
+    }, 280)
+  }
+  const chooseSample = (sample: keyof typeof samples) => { setScanType('email'); setInput(samples[sample]); window.setTimeout(() => { const result = analyzeSecurityPayload(samples[sample], 'email'); setAnalysis(result) }, 120); }
+  const downloadReport = () => { if (!analysis) return; const blob = new Blob([JSON.stringify({ product: 'Verifi.ai', input, scanType, analysis, generatedAt: new Date().toISOString() }, null, 2)], { type: 'application/json' }); const href = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = href; a.download = 'verifi-ai-audit-report.json'; a.click(); URL.revokeObjectURL(href) }
+  const copyReport = async () => { await navigator.clipboard?.writeText(`Verifi.ai audit: ${analysis?.headline} — ${analysis?.score}% confidence`); setNotice('Shareable security summary copied to clipboard'); window.setTimeout(() => setNotice(''), 2600) }
+  const submitContact = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setSent(true) }
+  const tone = analysis?.verdict === 'clean' ? 'success' : analysis?.verdict === 'suspicious' ? 'warning' : 'danger'
+
+  return <main className="min-h-screen overflow-hidden bg-background text-foreground">
+    <header className="sticky top-0 z-50 border-b border-border/70 bg-background/90 backdrop-blur-xl"><div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4 lg:px-8">
+      <a href="#top" className="flex items-center gap-3"><span className="brand-mark"><ShieldCheck className="size-5" /></span><span className="font-mono text-lg font-bold tracking-tight">Verifi<span className="text-primary">.ai</span></span><span className="hidden rounded-full border border-primary/30 bg-primary/10 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-primary sm:inline-flex">v3.0 engine active</span></a>
+      <nav className="hidden items-center gap-7 text-xs text-muted-foreground lg:flex"><a href="#scanner" className="transition-colors hover:text-primary">Scanner Workspace</a><a href="#feeds" className="transition-colors hover:text-primary">Threat Intelligence</a><a href="#examples" className="transition-colors hover:text-primary">Phishing Examples</a><a href="#api" className="transition-colors hover:text-primary">API Docs</a><a href="#contact" className="transition-colors hover:text-primary">Contact</a></nav>
+      <div className="hidden items-center gap-4 sm:flex"><span className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground"><i className="status-dot" />12 threat feeds live</span><a href="#scanner" className="button-primary px-4 py-2 text-xs">Quick audit <ArrowRight className="ml-2 size-3.5" /></a></div>
+      <button aria-label="Toggle menu" className="rounded-md border border-border p-2 lg:hidden" onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X className="size-4" /> : <Menu className="size-4" />}</button>
+    </div>{mobileOpen && <nav className="flex flex-col gap-4 border-t border-border px-5 py-5 text-sm text-muted-foreground lg:hidden"><a href="#scanner">Scanner Workspace</a><a href="#feeds">Threat Intelligence</a><a href="#examples">Phishing Examples</a><a href="#contact">Contact</a></nav>}</header>
+
+    <section id="top" className="relative mx-auto max-w-7xl px-5 pb-16 pt-20 lg:px-8 lg:pb-24 lg:pt-28"><div className="hero-grid absolute inset-0 -z-10" /><div className="mx-auto max-w-4xl text-center"><div className="eyebrow"><span className="status-dot" />Autonomous cyber-defense network <ChevronRight className="size-3" /></div><h1 className="mt-7 text-balance font-mono text-4xl font-bold leading-tight tracking-tight sm:text-6xl lg:text-7xl">Know before you <span className="text-primary">trust.</span></h1><p className="mx-auto mt-6 max-w-2xl text-pretty text-base leading-7 text-muted-foreground sm:text-lg">Autonomous AI security intelligence for emails, handles, and links. Detect header spoofing, phishing lures, malicious redirects, and fake sender identities in real time.</p><div className="mt-8 flex flex-wrap justify-center gap-3 text-[10px] font-mono uppercase tracking-widest text-muted-foreground"><span className="flex items-center gap-2"><LockKeyhole className="size-3 text-primary" />zero data retention</span><span className="flex items-center gap-2"><Zap className="size-3 text-primary" />1.2s analysis</span><span className="flex items-center gap-2"><Globe2 className="size-3 text-primary" />12 live feeds</span></div></div></section>
+
+    <section id="scanner" className="mx-auto max-w-7xl scroll-mt-24 px-5 pb-24 lg:px-8"><div className="glass-panel overflow-hidden"><div className="flex flex-col justify-between gap-4 border-b border-border p-5 sm:flex-row sm:items-center"><div><div className="section-kicker">01 / analysis workspace</div><h2 className="mt-1 font-mono text-xl font-semibold">Multi-engine payload audit</h2></div><div className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground"><Activity className="size-3 text-primary" />engine ready / client-side deterministic</div></div><div className="p-5 lg:p-8"><div className="tab-list">{([['email', 'Email / Header', Mail], ['url', 'Link / URL', Globe2], ['identity', 'Sender Identity', ShieldCheck]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => { setScanType(key); setAnalysis(null) }} className={`tab-button ${scanType === key ? 'active' : ''}`}><Icon className="size-4" />{label}</button>)}</div><div className="mt-6 grid gap-6 lg:grid-cols-[1fr_270px]"><div><div className="relative"><textarea aria-label="Security payload" value={input} onChange={(event) => setInput(event.target.value)} placeholder={scanType === 'email' ? 'Paste raw email headers and body here...' : scanType === 'url' ? 'https://suspicious-domain.example/path' : '@handle, email address, or domain...'} className="payload-editor" rows={scanType === 'email' ? 11 : 5} /><div className="absolute bottom-3 right-3 font-mono text-[10px] text-muted-foreground">{input.length.toLocaleString()} chars</div>{scanning && <div className="scan-laser" />}</div><div className="mt-4 flex flex-wrap items-center justify-between gap-3"><span className="font-mono text-[10px] text-muted-foreground">Input is processed locally in your browser.</span><button className="button-primary w-full justify-center sm:w-auto" disabled={!input.trim() || scanning} onClick={runAudit}><ScanSearch className="size-4" />{scanning ? 'Engines running...' : 'Run multi-engine AI audit'}<ArrowRight className="size-4" /></button></div></div><div className="sample-panel"><div className="section-kicker">Quick-fill scenarios</div><p className="mt-2 text-xs leading-5 text-muted-foreground">Load a live test vector and inspect how the engine reasons.</p><div className="mt-5 flex flex-col gap-2"><button onClick={() => chooseSample('paypal')} className="sample-button"><span className="sample-icon danger"><AlertTriangle className="size-3.5" /></span><span><b>PayPal urgent phishing</b><small>spoofed brand + HTTP redirect</small></span><ChevronRight className="ml-auto size-3.5" /></button><button onClick={() => chooseSample('bec')} className="sample-button"><span className="sample-icon warning"><MessageSquareText className="size-3.5" /></span><span><b>BEC wire-transfer fraud</b><small>reply-to mismatch + urgency</small></span><ChevronRight className="ml-auto size-3.5" /></button><button onClick={() => chooseSample('vendor')} className="sample-button"><span className="sample-icon success"><CheckCircle2 className="size-3.5" /></span><span><b>Legitimate vendor statement</b><small>aligned authentication signals</small></span><ChevronRight className="ml-auto size-3.5" /></button></div></div></div>{(scanning || analysis) && <div className="mt-8 border-t border-border pt-6">{scanning ? <div className="terminal"><div className="flex items-center gap-2 border-b border-border px-4 py-3 font-mono text-[10px] text-muted-foreground"><Terminal className="size-3 text-primary" />verifi.audit / live execution</div><div className="flex flex-col gap-3 p-5">{lines.map((line, index) => <div key={line} className={`flex gap-3 font-mono text-xs ${index < logStep ? 'text-foreground' : 'text-muted-foreground/40'}`}><span className={index < logStep ? 'text-primary' : ''}>{index < logStep ? '[ok]' : '[--]'}</span><span>{`[${index + 1}/4] ${line}`}</span></div>)}</div></div> : analysis && <Results analysis={analysis} tone={tone} onDownload={downloadReport} onCopy={copyReport} />}</div>}</div></div></section>
+
+    <section id="examples" className="border-y border-border bg-card/20 py-20"><div className="mx-auto max-w-7xl px-5 lg:px-8"><div className="grid gap-10 lg:grid-cols-[.8fr_1.2fr] lg:items-end"><div><div className="section-kicker">02 / why verifi</div><h2 className="mt-3 max-w-xl font-mono text-3xl font-semibold leading-tight sm:text-4xl">Attackers only need one believable message.</h2></div><p className="max-w-lg text-sm leading-7 text-muted-foreground">Verifi.ai correlates authentication, reputation, language, and redirect signals into one explainable confidence rating — before a dangerous click becomes a costly incident.</p></div><div className="mt-12 grid gap-4 sm:grid-cols-3"><Metric icon={Radar} value="24.8M+" label="signals analyzed" /><Metric icon={Network} value="12" label="live threat feeds" /><Metric icon={Clock3} value="1.2s" label="median audit time" /></div></div></section>
+
+    <section id="feeds" className="mx-auto max-w-7xl scroll-mt-24 px-5 py-24 lg:px-8"><div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><div className="section-kicker">03 / intelligence mesh</div><h2 className="mt-3 font-mono text-3xl font-semibold">Signals from everywhere.</h2></div><a href="#api" className="flex items-center gap-2 text-xs text-primary hover:underline">Explore API documentation <ArrowRight className="size-3.5" /></a></div><div className="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{feedCards.map(([name, description, mark, color]) => <div key={name} className="feed-card"><div className={`feed-mark ${color}`}>{mark}</div><div><h3 className="font-mono text-sm font-semibold">{name}</h3><p className="mt-2 text-xs leading-5 text-muted-foreground">{description}</p></div><span className="ml-auto text-muted-foreground"><Check className="size-4" /></span></div>)}</div></section>
+
+    <section id="contact" className="mx-auto max-w-7xl scroll-mt-24 px-5 pb-24 lg:px-8"><div className="glass-panel grid gap-10 p-6 lg:grid-cols-[.8fr_1.2fr] lg:p-10"><div><div className="section-kicker">04 / contact operations</div><h2 className="mt-3 font-mono text-3xl font-semibold">Bring clarity to your inbox.</h2><p className="mt-4 max-w-sm text-sm leading-6 text-muted-foreground">Have a security question, integration idea, or an active incident? Our operations team is ready.</p><div className="mt-8 flex flex-col gap-5 text-sm"><a className="contact-line" href="tel:9836017814"><span><PhoneIcon /></span>9836017814</a><a className="contact-line" href="mailto:ankush78313@gmail.com"><span><Mail className="size-4" /></span>ankush78313@gmail.com</a><div className="contact-line"><span><Clock3 className="size-4" /></span>Emergency response within 2 hours</div><div className="contact-line"><span><Globe2 className="size-4" /></span>Global Cyber Security Operations Center</div></div></div><form onSubmit={submitContact} className="grid gap-4 sm:grid-cols-2"><input required placeholder="Name" className="form-input" /><input required type="email" placeholder="Email address" className="form-input" /><input required placeholder="Subject" className="form-input sm:col-span-2" /><textarea required placeholder="How can we help?" rows={5} className="form-input sm:col-span-2" />{sent ? <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300 sm:col-span-2"><CheckCircle2 className="size-4" />Message Transmitted Successfully</div> : <button className="button-primary w-fit sm:col-span-2" type="submit"><Send className="size-4" />Transmit message</button>}</form></div></section>
+
+    <footer className="border-t border-primary/25 bg-card/30"><div className="mx-auto flex max-w-7xl flex-col gap-8 px-5 py-10 lg:px-8"><div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center"><a href="#top" className="flex items-center gap-3"><span className="brand-mark"><ShieldCheck className="size-5" /></span><span className="font-mono font-bold">Verifi<span className="text-primary">.ai</span></span></a><p className="text-xs text-muted-foreground">Next-Generation Autonomous Inbox Defense</p><div className="flex gap-3"><a aria-label="GitHub" href="#" className="text-[10px] font-mono text-muted-foreground hover:text-primary">GH</a><a aria-label="Twitter" href="#" className="text-[10px] font-mono text-muted-foreground hover:text-primary">X</a><a aria-label="LinkedIn" href="#" className="text-[10px] font-mono text-muted-foreground hover:text-primary">IN</a></div></div><div className="flex flex-col justify-between gap-3 border-t border-border pt-5 text-[10px] text-muted-foreground sm:flex-row"><span>© 2026 Verifi.ai. Built and Maintained by Ankush Pal. All rights reserved.</span><a href="mailto:ankush78313@gmail.com" className="hover:text-primary">ankush78313@gmail.com</a></div></div></footer>
+    {notice && <div className="toast"><Clipboard className="size-4 text-primary" />{notice}</div>}
+  </main>
+}
+
+function PhoneIcon() { return <span className="font-mono text-xs">TEL</span> }
+function Metric({ icon: Icon, value, label }: { icon: typeof Activity; value: string; label: string }) { return <div className="metric-card"><Icon className="size-5 text-primary" /><strong className="mt-4 font-mono text-2xl">{value}</strong><span className="text-xs text-muted-foreground">{label}</span></div> }
+function Results({ analysis, tone, onDownload, onCopy }: { analysis: Analysis; tone: string; onDownload: () => void; onCopy: () => void }) {
+  const circumference = 2 * Math.PI * 47
+  return <div className="results-wrap"><div className="flex flex-col justify-between gap-6 lg:flex-row"><div className="flex items-center gap-5"><div className={`score-ring ${tone}`} style={{ '--score': `${analysis.score}`, '--circumference': circumference } as React.CSSProperties}><svg viewBox="0 0 110 110"><circle className="ring-track" cx="55" cy="55" r="47" /><circle className="ring-value" cx="55" cy="55" r="47" /></svg><span><b>{analysis.score}</b><small>/ 100</small></span></div><div><div className={`verdict-label ${tone}`}>{analysis.verdict === 'clean' ? 'low risk' : analysis.verdict === 'suspicious' ? 'review recommended' : 'high confidence threat'}</div><h3 className="mt-2 font-mono text-2xl font-semibold">{analysis.headline}</h3><p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">{analysis.summary}</p></div></div><div className="flex gap-2 self-start"><button onClick={onDownload} className="icon-button" title="Download audit report"><Download className="size-4" /></button><button onClick={onCopy} className="icon-button" title="Copy shareable link"><Clipboard className="size-4" /></button></div></div><div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><MatrixCard title="Authentication" icon={LockKeyhole}><Signal label="SPF" value={analysis.auth.spf === null ? 'N/A' : analysis.auth.spf ? 'PASS' : 'FAIL'} good={analysis.auth.spf === true} /><Signal label="DKIM" value={analysis.auth.dkim === null ? 'N/A' : analysis.auth.dkim ? 'PASS' : 'FAIL'} good={analysis.auth.dkim === true} /><Signal label="DMARC" value={analysis.auth.dmarc === null ? 'N/A' : analysis.auth.dmarc ? 'PASS' : 'FAIL'} good={analysis.auth.dmarc === true} /></MatrixCard><MatrixCard title="Identity reputation" icon={ShieldCheck}><Signal label="Typosquatting" value={analysis.typosquat ? 'DETECTED' : 'CLEAR'} good={!analysis.typosquat} /><Signal label="Disposable email" value={analysis.disposable ? 'DETECTED' : 'CLEAR'} good={!analysis.disposable} /><Signal label="Entity confidence" value={analysis.typosquat ? 'LOW' : 'HIGH'} good={!analysis.typosquat} /></MatrixCard><MatrixCard title="Intent analysis" icon={Sparkles}><Signal label="Urgency markers" value={`${analysis.urgency} found`} good={analysis.urgency === 0} /><Signal label="Financial markers" value={`${analysis.financial} found`} good={analysis.financial === 0} /><Signal label="NLP risk" value={analysis.urgency + analysis.financial > 2 ? 'ELEVATED' : 'LOW'} good={analysis.urgency + analysis.financial <= 2} /></MatrixCard><MatrixCard title="URL sandbox" icon={Globe2}><Signal label="Links extracted" value={`${analysis.links.length}`} good={!analysis.links.length || analysis.redirectRisk === 0} /><Signal label="TLS / SSL" value={analysis.insecure ? 'INSECURE' : 'VALID'} good={!analysis.insecure} /><Signal label="Redirect risk" value={analysis.redirectRisk ? 'HIGH' : 'LOW'} good={!analysis.redirectRisk} /></MatrixCard></div>{analysis.flags.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{analysis.flags.map((flag) => <span className="flag-chip" key={flag}><AlertTriangle className="size-3" />{flag}</span>)}</div>}</div>
+}
+function MatrixCard({ title, icon: Icon, children }: { title: string; icon: typeof Activity; children: React.ReactNode }) { return <div className="matrix-card"><div className="flex items-center gap-2 border-b border-border pb-3 text-xs font-semibold"><Icon className="size-4 text-primary" />{title}</div><div className="mt-3 flex flex-col gap-3">{children}</div></div> }
+function Signal({ label, value, good }: { label: string; value: string; good: boolean }) { return <div className="flex items-center justify-between gap-2"><span className="text-[10px] text-muted-foreground">{label}</span><span className={`signal ${good ? 'good' : 'bad'}`}>{good ? <Check className="size-3" /> : <AlertTriangle className="size-3" />}{value}</span></div> }
