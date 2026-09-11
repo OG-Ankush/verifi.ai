@@ -57,44 +57,54 @@ const samples = {
 
 function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const text = input.toLowerCase()
-  const match = (pattern: RegExp) => text.match(pattern)?.[0]
+  const matchSignal = (name: string) => text.match(new RegExp(`${name}\\s*=\\s*(pass|fail|softfail|none)`))?.[1]
+  const spfSignal = matchSignal('spf')
+  const dkimSignal = matchSignal('dkim')
+  const dmarcSignal = matchSignal('dmarc')
   const auth = {
-    spf: match(/spf\s*=\s*(pass|fail|softfail|none)/)?.includes('pass') ?? null,
-    dkim: match(/dkim\s*=\s*(pass|fail|none)/)?.includes('pass') ?? null,
-    dmarc: match(/dmarc\s*=\s*(pass|fail|none)/)?.includes('pass') ?? null,
+    spf: spfSignal ? spfSignal === 'pass' : null,
+    dkim: dkimSignal ? dkimSignal === 'pass' : null,
+    dmarc: dmarcSignal ? dmarcSignal === 'pass' : null,
   }
-  const authPresent = /spf\s*=|dkim\s*=|dmarc\s*=|authentication-results/.test(text)
   let score = 100
   const flags: string[] = []
-  if (auth.spf === true) score += 0
-  if (auth.spf === false) { score -= 35; flags.push('SPF verification failed') }
-  if (auth.dkim === false) { score -= 30; flags.push('DKIM signature mismatch') }
-  if (auth.dmarc === false) { score -= 35; flags.push('DMARC alignment failed') }
+  const deduct = (amount: number, flag: string) => { score -= amount; flags.push(flag) }
 
-  const from = text.match(/from:.*?@([\w.-]+)/)?.[1]
-  const reply = text.match(/reply-to:.*?@([\w.-]+)/)?.[1] || text.match(/return-path:.*?@([\w.-]+)/)?.[1]
-  if (from && reply && from !== reply) { score -= 40; flags.push('From and Reply-To domains disagree') }
+  if (spfSignal === 'fail' || spfSignal === 'softfail') deduct(15, 'SPF verification failed')
+  if (!spfSignal) deduct(10, 'SPF signal missing')
+  if (dkimSignal === 'fail') deduct(15, 'DKIM signature mismatch')
+  if (!dkimSignal) deduct(10, 'DKIM signal missing')
+  if (dmarcSignal !== 'pass') deduct(35, 'DMARC alignment failed or missing')
 
-  const typosquat = /(paypa1|go0gle|micros0ft|app1e|amaz0n|faceb00k|[a-z0-9]+-[a-z0-9]+-[a-z]{2,})/.test(text)
-  if (typosquat) { score -= 45; flags.push('Typosquatted Brand Domain Detected') }
+  const fromDomains = [...text.matchAll(/(?:from|reply-to|return-path):[^\\n]*?@([\\w.-]+)/g)].map((entry) => entry[1].replace(/[>),.;]+$/, ''))
+  const fromDomain = fromDomains[0]
+  const replyDomain = fromDomains[1] || fromDomains[2]
+  if (fromDomain && replyDomain && fromDomain !== replyDomain) deduct(25, 'From and Reply-To domains disagree')
 
-  const urgencyTerms = ['urgent', 'suspended', 'frozen', '24 hours', 'unauthorized login', 'action required', 'legal action', 'termination']
-  const financialTerms = ['wire transfer', 'ach', 'banking migration', 'payment', 'invoice', 'gift card', 'routing number', 'settlement']
+  const typosquat = /(?:paypa1|go0gle|micros0ft|app1e|amaz0n|faceb00k|g00gle)/.test(text)
+  if (typosquat) deduct(30, 'Typosquatted brand domain detected')
+
+  const urgencyTerms = ['urgent', 'suspended', 'frozen', '24 hours', 'unauthorized login', 'action required']
+  const financialTerms = ['wire transfer', 'ach', 'banking migration', 'payment', 'invoice', 'routing number']
   const urgency = urgencyTerms.filter((term) => text.includes(term)).length
   const financial = financialTerms.filter((term) => text.includes(term)).length
-  if (urgency + financial >= 2 && !authPresent) { score -= 25; flags.push('High Social Engineering & Wire-Transfer Manipulation Risk') }
+  if (urgency > 0) deduct(20, 'Urgency and threat language detected')
+  if (financial > 0 && auth.spf !== true && auth.dkim !== true) deduct(20, 'Financial exploitation language lacks authentication')
 
   const links = [...text.matchAll(/https?:\/\/[^\s)>]+/g)].map((item) => item[0].replace(/[.,]+$/, ''))
   let insecure = 0
   let redirectRisk = 0
   links.forEach((link) => {
-    if (link.startsWith('http://')) { score -= 20; insecure += 1; flags.push('Unencrypted HTTP link detected') }
-    if (/https?:\/\/[^/]*\.(google|paypal|microsoft|apple)\.com\.[^/]+/.test(link) || /https?:\/\/[^/]*\.[a-z]+\.(net|xyz|top|click)/.test(link)) { score -= 40; redirectRisk += 1; flags.push('Deceptive subdomain redirect detected') }
-    if (/https?:\/\/(\d{1,3}\.){3}\d{1,3}/.test(link) || /\.(xyz|top|tk|click)(\/|$)/.test(link)) { score -= 30; redirectRisk += 1; flags.push('Suspicious URL host or TLD') }
+    const host = link.replace(/^https?:\/\//, '').split('/')[0]
+    const labels = host.split('.')
+    const rootDomain = labels.slice(-2).join('.')
+    if (link.startsWith('http://')) { deduct(15, 'Unencrypted HTTP link detected'); insecure += 1 }
+    if (labels.length >= 4 && /(google|paypal|microsoft|apple)\\.com$/.test(labels.slice(-3).join('.')) === false) { deduct(35, 'Deceptive multi-level subdomain detected'); redirectRisk += 1 }
+    if (/[a-z][0-9][a-z]|[0-9][a-z][0-9]/.test(rootDomain)) deduct(30, 'Character-substituted domain detected')
   })
-  if (scanType === 'identity' && !authPresent && !links.length && !typosquat && input.trim()) score -= 5
-  score = Math.max(0, Math.min(100, score))
-  const verdict: Verdict = score >= 85 ? 'clean' : score >= 50 ? 'suspicious' : 'critical'
+  if (scanType === 'identity' && !input.trim()) deduct(5, 'Identity payload is empty')
+  score = Math.max(0, Math.min(100, Math.round(score)))
+  const verdict: Verdict = score >= 85 ? 'clean' : score >= 45 ? 'suspicious' : 'critical'
   return {
     score, verdict,
     headline: verdict === 'clean' ? 'Verified Clean' : verdict === 'suspicious' ? 'Policy Warning' : 'Critical Phishing Threat',
@@ -138,7 +148,8 @@ export default function Page() {
   const submitContact = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setSent(true) }
   const tone = analysis?.verdict === 'clean' ? 'success' : analysis?.verdict === 'suspicious' ? 'warning' : 'danger'
 
-  return <main className="min-h-screen overflow-hidden bg-background text-foreground">
+  return <main className="relative min-h-screen overflow-hidden bg-background text-foreground">
+    <div aria-hidden="true" className="cyber-space"><span className="floating-shield shield-one" /><span className="floating-shield shield-two" /><span className="floating-diamond diamond-one" /><span className="floating-diamond diamond-two" /></div>
     <header className="sticky top-0 z-50 border-b border-border/70 bg-background/90 backdrop-blur-xl"><div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4 lg:px-8">
       <a href="#top" className="flex items-center gap-3"><span className="brand-mark"><ShieldCheck className="size-5" /></span><span className="font-mono text-lg font-bold tracking-tight">Verifi<span className="text-primary">.ai</span></span><span className="hidden rounded-full border border-primary/30 bg-primary/10 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-primary sm:inline-flex">v3.0 engine active</span></a>
       <nav className="hidden items-center gap-7 text-xs text-muted-foreground lg:flex"><a href="#scanner" className="transition-colors hover:text-primary">Scanner Workspace</a><a href="#feeds" className="transition-colors hover:text-primary">Threat Intelligence</a><a href="#examples" className="transition-colors hover:text-primary">Phishing Examples</a><a href="#api" className="transition-colors hover:text-primary">API Docs</a><a href="#contact" className="transition-colors hover:text-primary">Contact</a></nav>

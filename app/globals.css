@@ -11,6 +11,21 @@
 * { @apply border-border outline-ring/50; }
 html { scroll-behavior: smooth; background: var(--background); }
 body { @apply bg-background text-foreground font-sans antialiased; background-image: radial-gradient(ellipse 70% 35% at 50% -5%, oklch(0.3 0.09 215 / .22), transparent), linear-gradient(90deg, transparent 49.9%, oklch(1 0 0 / .018) 50%, transparent 50.1%); }
+.cyber-space { pointer-events: none; position: fixed; inset: 0; z-index: 0; overflow: hidden; perspective: 900px; background: radial-gradient(ellipse at 15% 35%, rgba(20,184,166,.08), transparent 34%), radial-gradient(ellipse at 85% 18%, rgba(76,29,149,.16), transparent 38%); }
+.cyber-space::before { content: ''; position: absolute; inset: -18% -8%; opacity: .55; transform: rotateX(58deg) translateY(25%); background: linear-gradient(rgba(34,211,238,.15) 1px, transparent 1px), linear-gradient(90deg, rgba(34,211,238,.15) 1px, transparent 1px); background-size: 72px 72px; mask-image: linear-gradient(to bottom, transparent 0%, black 42%, transparent 92%); animation: mesh-roll 18s linear infinite; }
+.cyber-space::after { content: ''; position: absolute; inset: 0; opacity: .34; background: repeating-radial-gradient(ellipse at 50% 100%, transparent 0 80px, rgba(20,184,166,.18) 82px 84px, transparent 86px 150px); transform: perspective(500px) rotateX(66deg) translateY(38%); animation: wave-drift 14s ease-in-out infinite; }
+.floating-shield, .floating-diamond { position: absolute; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.035); box-shadow: inset 0 0 22px rgba(34,211,238,.08), 0 0 32px rgba(34,211,238,.08); backdrop-filter: blur(8px); }
+.floating-shield { width: 96px; height: 112px; clip-path: polygon(50% 0, 94% 18%, 84% 70%, 50% 100%, 16% 70%, 6% 18%); }
+.floating-diamond { width: 58px; height: 58px; transform: rotate(45deg); }
+.shield-one { top: 22%; left: 8%; animation: float-one 15s ease-in-out infinite; }
+.shield-two { right: 9%; top: 52%; transform: scale(.7); animation: float-two 18s ease-in-out infinite; }
+.diamond-one { top: 30%; right: 22%; border-color: rgba(167,139,250,.25); animation: float-two 13s ease-in-out infinite reverse; }
+.diamond-two { bottom: 16%; left: 20%; border-color: rgba(20,184,166,.25); animation: float-one 19s ease-in-out infinite reverse; }
+main > *:not(.cyber-space) { position: relative; z-index: 1; }
+@keyframes mesh-roll { from { background-position: 0 0; } to { background-position: 0 720px; } }
+@keyframes wave-drift { 0%, 100% { transform: perspective(500px) rotateX(66deg) translateY(38%) translateX(-2%); } 50% { transform: perspective(500px) rotateX(66deg) translateY(34%) translateX(2%); } }
+@keyframes float-one { 0%, 100% { transform: translate3d(0,0,0) rotate(0deg); } 50% { transform: translate3d(24px,-34px,80px) rotate(8deg); } }
+@keyframes float-two { 0%, 100% { transform: translate3d(0,0,0) rotate(0deg); } 50% { transform: translate3d(-28px,24px,50px) rotate(-10deg); } }
 ::selection { background: oklch(0.78 0.16 205 / .3); color: var(--foreground); }
 .hero-grid { background-image: linear-gradient(oklch(1 0 0 / .035) 1px, transparent 1px), linear-gradient(90deg, oklch(1 0 0 / .035) 1px, transparent 1px); background-size: 48px 48px; mask-image: linear-gradient(to bottom, black, transparent 85%); }
 .glass-panel { border: 1px solid var(--border); background: oklch(0.14 0.025 245 / .72); box-shadow: 0 24px 100px oklch(0 0 0 / .2), inset 0 1px oklch(1 0 0 / .035); backdrop-filter: blur(24px); }
