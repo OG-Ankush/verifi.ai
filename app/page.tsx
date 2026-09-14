@@ -74,9 +74,9 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const hasEmailStructure = /(?:from|to|subject|reply-to|return-path):|@\w+[.-]\w+/.test(text)
   const hasRecognizableBody = words.length >= 3 || links.length > 0
   const looksLikeGibberish = words.length === 1 && /^[a-z]+$/.test(words[0] ?? '') && (entropy > 3.4 || vowelRatio < 0.18 || words[0].length > 8)
-  const invalid = !raw || (!hasHeaders && !hasEmailStructure && !hasRecognizableBody) || looksLikeGibberish
+  const invalid = raw.length < 10 || (!hasHeaders && !hasEmailStructure && !hasRecognizableBody) || looksLikeGibberish
   const baseAuth = { spf: null, dkim: null, dmarc: null }
-  if (invalid) return { valid: false, errorMessage: 'Invalid Input Detected: Text does not contain valid email structure, headers, or URLs. Unable to establish security confidence.', score: 0, verdict: 'critical', headline: 'Unparseable Input / Invalid Format', summary: 'Please paste a complete email body, raw RFC-822 headers, or a valid web link.', auth: baseAuth, authProvided: hasHeaders, typosquat: false, disposable: false, urgency: 0, financial: 0, links, insecure: 0, redirectRisk: 0, flags: ['Diagnostic confidence suppressed'] }
+  if (invalid) return { valid: false, errorMessage: 'Input Error: Unrecognized format or random string detected. Please paste actual email text, raw headers, or a valid URL.', score: 0, verdict: 'critical', headline: 'INVALID INPUT / UNPARSEABLE DATA', summary: 'No percentage score is shown because Verifi.ai could not establish a valid security payload.', auth: baseAuth, authProvided: hasHeaders, typosquat: false, disposable: false, urgency: 0, financial: 0, links, insecure: 0, redirectRisk: 0, flags: ['Diagnostic confidence suppressed'] }
 
   const authMessage = hasHeaders ? undefined : "UNVERIFIED (Plain Body Text - No Headers Provided). To verify cryptographic identity signatures, copy 'Show Original' headers from Gmail/Outlook."
   const matchSignal = (name: string) => text.match(new RegExp(`${name}\\s*=\\s*(pass|fail|softfail|none)`))?.[1]
@@ -94,7 +94,7 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   if (fromDomains[0] && fromDomains[1] && fromDomains[0] !== fromDomains[1]) deduct(25, 'From and Reply-To domains disagree')
   const typosquat = /(?:paypa1|go0gle|micros0ft|app1e|amaz0n|faceb00k|g00gle)/.test(text)
   if (typosquat) deduct(35, 'Lookalike or typosquatted domain detected')
-  const extortionTerms = ['i will hack you', 'i infected your device', 'recorded you', 'pay bitcoin', 'ransom', 'leak your video', 'your password is', 'pwned']
+  const extortionTerms = ['i will hack you', 'i infected your device', 'recorded you', 'pay bitcoin', 'ransom', 'leak your video', 'your password is', 'pwned', 'blackmail']
   const credentialTerms = ['unauthorized login', 'account suspended', 'verify your identity', 'password expired', 'click here to unlock', '24 hours to respond']
   const becTerms = ['urgent wire transfer', 'gift cards', 'payroll change', 'confidential request', 'purchase order', 'overdue invoice', 'wire transfer', 'banking migration']
   const urgencyTerms = ['act immediately', 'final notice', 'legal action', 'do not contact support', 'strictly confidential', 'urgent', 'action required']
@@ -116,10 +116,12 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const disposable = /mailinator|tempmail|guerrillamail|10minutemail/.test(text)
   if (disposable) deduct(25, 'Disposable sender domain detected')
   if (/(paypal|microsoft|google|apple|bank|security team)/.test(text) && /@(gmail|outlook|yahoo)\./.test(text)) deduct(20, 'Official brand claim from free-mail identity')
-  if (extortion) score = Math.min(score, 15)
+  if (extortion) score = 5
   score = Math.max(0, Math.min(100, Math.round(score)))
-  const verdict: Verdict = score >= 85 ? 'clean' : score >= 45 ? 'suspicious' : 'critical'
-  return { valid: true, score, verdict, headline: verdict === 'clean' ? '100% Verified Clean / Low Risk' : verdict === 'suspicious' ? 'Under Review: Tricky / Policy Warning' : 'Red Alert: High-Risk Phishing & Scam Detected', summary: verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malicious social-engineering patterns.', auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)] }
+  const verdict: Verdict = extortion ? 'critical' : score >= 85 ? 'clean' : score >= 45 ? 'suspicious' : 'critical'
+  const headline = extortion ? 'CRITICAL: DIRECT EXTORTION & CYBER-BLACKMAIL DETECTED' : verdict === 'clean' ? '100% Verified Clean / Low Risk' : verdict === 'suspicious' ? 'Under Review: Tricky / Policy Warning' : 'Red Alert: High-Risk Phishing & Scam Detected'
+  const summary = extortion ? 'Do not engage, pay, or open links. Preserve the message as evidence, report it, and secure any exposed accounts.' : verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malicious social-engineering patterns.'
+  return { valid: true, score, verdict, headline, summary, auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)] }
 }
 
 
