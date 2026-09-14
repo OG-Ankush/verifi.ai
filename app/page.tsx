@@ -26,7 +26,6 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
-  Twitter,
   X,
   Zap,
 } from 'lucide-react'
@@ -51,6 +50,12 @@ type Analysis = {
   insecure: number
   redirectRisk: number
   flags: string[]
+  obfuscationDetected: boolean
+  imagePhishing: boolean
+  brandImpersonation: boolean
+  staleHeader: boolean
+  homographDetected: boolean
+  selectedLink?: string
 }
 
 const samples = {
@@ -61,9 +66,12 @@ const samples = {
 
 function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const raw = input.trim()
-  const text = raw.toLowerCase()
-  const hasHeaders = /(?:authentication-results|received|dkim-signature|return-path):/i.test(raw)
-  const links = [...text.matchAll(/https?:\/\/[^\s)>]+/g)].map((item) => item[0].replace(/[.,]+$/, ''))
+  const hiddenCharacters = /[\u200B\u200C\u200D\uFEFF]/g
+  const obfuscationDetected = hiddenCharacters.test(raw)
+  const normalized = raw.replace(hiddenCharacters, '')
+  const text = normalized.toLowerCase()
+  const hasHeaders = /(?:authentication-results|received|dkim-signature|return-path):/i.test(normalized)
+  const links = [...normalized.matchAll(/https?:\/\/[^\s)>]+/gi)].map((item) => item[0].replace(/[.,]+$/, ''))
   const words = text.match(/[a-z]{2,}/g) ?? []
   const letters = text.match(/[a-z]/g) ?? []
   const vowels = text.match(/[aeiou]/g) ?? []
@@ -76,7 +84,7 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const looksLikeGibberish = words.length === 1 && /^[a-z]+$/.test(words[0] ?? '') && (entropy > 3.4 || vowelRatio < 0.18 || words[0].length > 8)
   const invalid = raw.length < 10 || (!hasHeaders && !hasEmailStructure && !hasRecognizableBody) || looksLikeGibberish
   const baseAuth = { spf: null, dkim: null, dmarc: null }
-  if (invalid) return { valid: false, errorMessage: 'Input Error: Unrecognized format or random string detected. Please paste actual email text, raw headers, or a valid URL.', score: 0, verdict: 'critical', headline: 'INVALID INPUT / UNPARSEABLE DATA', summary: 'No percentage score is shown because Verifi.ai could not establish a valid security payload.', auth: baseAuth, authProvided: hasHeaders, typosquat: false, disposable: false, urgency: 0, financial: 0, links, insecure: 0, redirectRisk: 0, flags: ['Diagnostic confidence suppressed'] }
+  if (invalid) return { valid: false, errorMessage: 'Input Error: Unrecognized format or random string detected. Please paste actual email text, raw headers, or a valid URL.', score: 0, verdict: 'critical', headline: 'INVALID INPUT / UNPARSEABLE DATA', summary: 'No percentage score is shown because Verifi.ai could not establish a valid security payload.', auth: baseAuth, authProvided: hasHeaders, typosquat: false, disposable: false, urgency: 0, financial: 0, links, insecure: 0, redirectRisk: 0, flags: ['Diagnostic confidence suppressed'], obfuscationDetected, imagePhishing: false, brandImpersonation: false, staleHeader: false, homographDetected: false }
 
   const authMessage = hasHeaders ? undefined : "UNVERIFIED (Plain Body Text - No Headers Provided). To verify cryptographic identity signatures, copy 'Show Original' headers from Gmail/Outlook."
   const matchSignal = (name: string) => text.match(new RegExp(`${name}\\s*=\\s*(pass|fail|softfail|none)`))?.[1]
@@ -96,14 +104,28 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   if (typosquat) deduct(35, 'Lookalike or typosquatted domain detected')
   const extortionTerms = ['i will hack you', 'i infected your device', 'recorded you', 'pay bitcoin', 'ransom', 'leak your video', 'your password is', 'pwned', 'blackmail']
   const credentialTerms = ['unauthorized login', 'account suspended', 'verify your identity', 'password expired', 'click here to unlock', '24 hours to respond']
-  const becTerms = ['urgent wire transfer', 'gift cards', 'payroll change', 'confidential request', 'purchase order', 'overdue invoice', 'wire transfer', 'banking migration']
+  const becTerms = ['urgent wire transfer', 'gift cards', 'payroll change', 'confidential request', 'purchase order', 'overdue invoice', 'wire transfer', 'banking migration', 'ach', 'banking details', 'invoice payment', 'routing number']
   const urgencyTerms = ['act immediately', 'final notice', 'legal action', 'do not contact support', 'strictly confidential', 'urgent', 'action required']
   const extortion = extortionTerms.some((term) => text.includes(term)); const credential = credentialTerms.some((term) => text.includes(term)); const bec = becTerms.some((term) => text.includes(term)); const urgency = urgencyTerms.filter((term) => text.includes(term)).length
   const financial = becTerms.filter((term) => text.includes(term)).length
+  const homographDetected = links.some((link) => /xn--|[^\x00-\x7F]/.test(link))
+  const dateMatch = normalized.match(/^date:\s*([^\n]+)/im)
+  const staleHeader = Boolean(dateMatch && urgency && !Number.isNaN(Date.parse(dateMatch[1])) && Date.now() - Date.parse(dateMatch[1]) > 30 * 24 * 60 * 60 * 1000)
+  const softfailSpf = spfSignal === 'softfail' || /spf\s*[=:]\s*~all/i.test(normalized)
+  const imagePhishing = words.length < 20 && /<img\b|attachment|embedded image|image\/|\.png\b|\.jpg\b|\.jpeg\b/i.test(normalized)
+  const displayBrand = /(?:payPal|microsoft|google|bank|apple)/i.test(normalized)
+  const freeMailFrom = /from:[^\n]*@(gmail|yahoo|hotmail|outlook)\./i.test(normalized)
+  const brandImpersonation = displayBrand && freeMailFrom
   if (extortion) deduct(70, 'CRITICAL: Direct Extortion & Cyber-Blackmail Attempt Detected')
   if (credential) deduct(hasHeaders && auth.spf === true && auth.dkim === true ? 25 : 35, 'HIGH: Phishing & Credential Theft Lure Detected')
   if (bec) deduct(40, 'HIGH: Executive Impersonation & Financial Fraud Vector')
   if (urgency) deduct(20, 'WARNING: High Urgency & Social Engineering Manipulation')
+  if (obfuscationDetected) deduct(20, 'OBFUSCATION DETECTED: Hidden unicode characters detected and stripped')
+  if (homographDetected) deduct(50, 'HIGH RISK: Homograph Domain Attack Detected (Unicode/Punycode Spoofing)')
+  if (staleHeader) deduct(15, 'STALE HEADER: Potential Replayed Email Signature')
+  if (imagePhishing) flags.push('IMAGE PHISHING VECTOR: Low text content with embedded media. Inspect attachments carefully.')
+  if (brandImpersonation) flags.push('BRAND IMPERSONATION: Corporate display name sending from a free personal inbox.')
+  if (softfailSpf && urgency) flags.push('SPF SOFTFAIL: Urgent message requires additional sender verification.')
   let insecure = 0; let redirectRisk = 0
   links.forEach((link) => {
     const host = link.replace(/^https?:\/\//, '').split('/')[0].split(':')[0]; const labels = host.split('.'); const rootDomain = labels.slice(-2).join('.')
@@ -121,19 +143,22 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const hasMismatchedReplyTo = Boolean(fromDomains[0] && fromDomains[1] && fromDomains[0] !== fromDomains[1])
   const hasFinancialUrgency = financial > 0 && urgency > 0
   const hasDeceptiveUrl = redirectRisk > 0 || flags.some((flag) => /deceptive|zero-trust|character-substituted|redirect parameter/i.test(flag))
-  const hasHardCriticalSignal = hasFailedAuth || hasDeceptiveUrl || extortion
-  const hasSafeOverride = hasPassedAuth && !hasDeceptiveUrl && !extortion
-  const hasBecReviewOverride = hasPassedAuth && (hasMismatchedReplyTo || hasFinancialUrgency)
+  const hasHardCriticalSignal = hasFailedAuth || hasDeceptiveUrl || extortion || brandImpersonation
+  const hasSafeOverride = hasPassedAuth && !hasDeceptiveUrl && !extortion && !brandImpersonation && !imagePhishing && !obfuscationDetected && !staleHeader && !bec && !credential && !urgency
+  const hasBecReviewOverride = hasPassedAuth && (hasMismatchedReplyTo || hasFinancialUrgency || (softfailSpf && urgency) || imagePhishing)
+  const hasCriticalOverride = brandImpersonation || extortion || hasFailedAuth || hasDeceptiveUrl
 
   if (hasSafeOverride) score = 100
+  else if (brandImpersonation) score = 25
   else if (hasBecReviewOverride) score = 50
-  else if (hasHardCriticalSignal) score = 0
+  else if (hasCriticalOverride) score = 0
   else if (extortion) score = 5
+  if (imagePhishing) score = Math.min(score, 50)
   score = Math.max(0, Math.min(100, Math.round(score)))
-  const verdict: Verdict = hasSafeOverride ? 'clean' : hasBecReviewOverride ? 'suspicious' : hasHardCriticalSignal ? 'critical' : score >= 85 ? 'clean' : score >= 45 ? 'suspicious' : 'critical'
+  const verdict: Verdict = hasSafeOverride ? 'clean' : hasBecReviewOverride ? 'suspicious' : hasCriticalOverride || score < 45 ? 'critical' : score >= 85 ? 'clean' : 'suspicious'
   const headline = hasSafeOverride ? 'VERIFIED SAFE' : hasBecReviewOverride ? 'UNDER REVIEW: TRICKY BEC SUSPECT' : hasHardCriticalSignal ? 'CRITICAL SCAM DETECTED' : extortion ? 'CRITICAL: DIRECT EXTORTION & CYBER-BLACKMAIL DETECTED' : verdict === 'clean' ? '100% Verified Clean / Low Risk' : verdict === 'suspicious' ? 'Under Review: Tricky / Policy Warning' : 'Red Alert: High-Risk Phishing & Scam Detected'
   const summary = hasSafeOverride ? 'All three authentication signatures passed and no phishing URL or extortion indicators were detected.' : hasBecReviewOverride ? 'Authentication passed, but reply-to or financial urgency signals suggest a tricky business email compromise attempt.' : hasHardCriticalSignal ? 'Authentication or destination signals indicate a critical scam. Do not engage, pay, or open links.' : extortion ? 'Do not engage, pay, or open links. Preserve the message as evidence, report it, and secure any exposed accounts.' : verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malicious social-engineering patterns.'
-  return { valid: true, score, verdict, headline, summary, auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)] }
+  return { valid: true, score, verdict, headline: brandImpersonation ? 'CRITICAL RED ALERT: BRAND IMPERSONATION' : headline, summary: brandImpersonation ? 'Corporate display name sending from a free personal inbox. Verify through an independent channel.' : summary, auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)], obfuscationDetected, imagePhishing, brandImpersonation, staleHeader, homographDetected }
 }
 
 
@@ -198,7 +223,7 @@ export default function Page() {
 
 function PhoneIcon() { return <span className="font-mono text-xs">TEL</span> }
 function Metric({ icon: Icon, value, label }: { icon: typeof Activity; value: string; label: string }) { return <div className="metric-card"><Icon className="size-5 text-primary" /><strong className="mt-4 font-mono text-2xl">{value}</strong><span className="text-xs text-muted-foreground">{label}</span></div> }
-function Results({ analysis, tone, onDownload, onCopy }: { analysis: Analysis; tone: string; onDownload: () => void; onCopy: () => void }) {
+function Results({ analysis, tone, onDownload, onCopy, onLink }: { analysis: Analysis; tone: string; onDownload: () => void; onCopy: () => void; onLink?: (link: string) => void }) {
   const circumference = 2 * Math.PI * 47
   return <div className="results-wrap">{!analysis.valid && <div className="mb-6 flex items-start gap-3 border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><div><strong className="font-mono text-xs uppercase tracking-wider">Invalid Input Detected</strong><p className="mt-1 text-xs text-red-100/75">{analysis.errorMessage}</p><p className="mt-2 font-mono text-[10px] text-red-100/60">Diagnostic: paste a complete email body, raw RFC-822 headers, or a valid web link.</p></div></div>}<div className="flex flex-col justify-between gap-6 lg:flex-row"><div className="flex items-center gap-5">{analysis.valid && <div className={`score-ring ${tone}`} style={{ '--score': `${analysis.score}`, '--circumference': circumference } as React.CSSProperties}><svg viewBox="0 0 110 110"><circle className="ring-track" cx="55" cy="55" r="47" /><circle className="ring-value" cx="55" cy="55" r="47" /></svg><span><b>{analysis.score}</b><small>/ 100</small></span></div>}<div><div className={`verdict-label ${tone}`}>{analysis.verdict === 'clean' ? 'low risk' : analysis.verdict === 'suspicious' ? 'review recommended' : 'high confidence threat'}</div><h3 className="mt-2 font-mono text-2xl font-semibold">{analysis.headline}</h3><p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">{analysis.summary}</p></div></div><div className="flex gap-2 self-start"><button onClick={onDownload} className="icon-button" title="Download audit report"><Download className="size-4" /></button><button onClick={onCopy} className="icon-button" title="Copy shareable link"><Clipboard className="size-4" /></button></div></div><div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><MatrixCard title="Authentication" icon={LockKeyhole}><Signal label="SPF" value={!analysis.authProvided ? 'NOT PROVIDED' : analysis.auth.spf === null ? 'N/A' : analysis.auth.spf ? 'PASS' : 'FAIL'} good={analysis.auth.spf === true} /><Signal label="DKIM" value={!analysis.authProvided ? 'NOT PROVIDED' : analysis.auth.dkim === null ? 'N/A' : analysis.auth.dkim ? 'PASS' : 'FAIL'} good={analysis.auth.dkim === true} /><Signal label="DMARC" value={!analysis.authProvided ? 'NOT PROVIDED' : analysis.auth.dmarc === null ? 'N/A' : analysis.auth.dmarc ? 'PASS' : 'FAIL'} good={analysis.auth.dmarc === true} />{analysis.authMessage && <p className="border-t border-border pt-3 text-[10px] leading-4 text-muted-foreground">{analysis.authMessage}</p>}</MatrixCard><MatrixCard title="Identity reputation" icon={ShieldCheck}><Signal label="Typosquatting" value={analysis.typosquat ? 'DETECTED' : 'CLEAR'} good={!analysis.typosquat} /><Signal label="Disposable email" value={analysis.disposable ? 'DETECTED' : 'CLEAR'} good={!analysis.disposable} /><Signal label="Entity confidence" value={analysis.typosquat ? 'LOW' : 'HIGH'} good={!analysis.typosquat} /></MatrixCard><MatrixCard title="Intent analysis" icon={Sparkles}><Signal label="Urgency markers" value={`${analysis.urgency} found`} good={analysis.urgency === 0} /><Signal label="Financial markers" value={`${analysis.financial} found`} good={analysis.financial === 0} /><Signal label="NLP risk" value={analysis.urgency + analysis.financial > 2 ? 'ELEVATED' : 'LOW'} good={analysis.urgency + analysis.financial <= 2} /></MatrixCard><MatrixCard title="URL sandbox" icon={Globe2}><Signal label="Links extracted" value={`${analysis.links.length}`} good={!analysis.links.length || analysis.redirectRisk === 0} /><Signal label="TLS / SSL" value={analysis.insecure ? 'INSECURE' : 'VALID'} good={!analysis.insecure} /><Signal label="Redirect risk" value={analysis.redirectRisk ? 'HIGH' : 'LOW'} good={!analysis.redirectRisk} /></MatrixCard></div>{analysis.flags.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{analysis.flags.map((flag) => <span className="flag-chip" key={flag}><AlertTriangle className="size-3" />{flag}</span>)}</div>}</div>
 }
