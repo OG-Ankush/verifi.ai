@@ -116,11 +116,23 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const disposable = /mailinator|tempmail|guerrillamail|10minutemail/.test(text)
   if (disposable) deduct(25, 'Disposable sender domain detected')
   if (/(paypal|microsoft|google|apple|bank|security team)/.test(text) && /@(gmail|outlook|yahoo)\./.test(text)) deduct(20, 'Official brand claim from free-mail identity')
-  if (extortion) score = 5
+  const hasPassedAuth = auth.spf === true && auth.dkim === true && auth.dmarc === true
+  const hasFailedAuth = [spfSignal, dkimSignal, dmarcSignal].some((signal) => signal === 'fail' || signal === 'softfail')
+  const hasMismatchedReplyTo = Boolean(fromDomains[0] && fromDomains[1] && fromDomains[0] !== fromDomains[1])
+  const hasFinancialUrgency = financial > 0 && urgency > 0
+  const hasDeceptiveUrl = redirectRisk > 0 || flags.some((flag) => /deceptive|zero-trust|character-substituted|redirect parameter/i.test(flag))
+  const hasHardCriticalSignal = hasFailedAuth || hasDeceptiveUrl || extortion
+  const hasSafeOverride = hasPassedAuth && !hasDeceptiveUrl && !extortion
+  const hasBecReviewOverride = hasPassedAuth && (hasMismatchedReplyTo || hasFinancialUrgency)
+
+  if (hasSafeOverride) score = 100
+  else if (hasBecReviewOverride) score = 50
+  else if (hasHardCriticalSignal) score = 0
+  else if (extortion) score = 5
   score = Math.max(0, Math.min(100, Math.round(score)))
-  const verdict: Verdict = extortion ? 'critical' : score >= 85 ? 'clean' : score >= 45 ? 'suspicious' : 'critical'
-  const headline = extortion ? 'CRITICAL: DIRECT EXTORTION & CYBER-BLACKMAIL DETECTED' : verdict === 'clean' ? '100% Verified Clean / Low Risk' : verdict === 'suspicious' ? 'Under Review: Tricky / Policy Warning' : 'Red Alert: High-Risk Phishing & Scam Detected'
-  const summary = extortion ? 'Do not engage, pay, or open links. Preserve the message as evidence, report it, and secure any exposed accounts.' : verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malicious social-engineering patterns.'
+  const verdict: Verdict = hasSafeOverride ? 'clean' : hasBecReviewOverride ? 'suspicious' : hasHardCriticalSignal ? 'critical' : score >= 85 ? 'clean' : score >= 45 ? 'suspicious' : 'critical'
+  const headline = hasSafeOverride ? 'VERIFIED SAFE' : hasBecReviewOverride ? 'UNDER REVIEW: TRICKY BEC SUSPECT' : hasHardCriticalSignal ? 'CRITICAL SCAM DETECTED' : extortion ? 'CRITICAL: DIRECT EXTORTION & CYBER-BLACKMAIL DETECTED' : verdict === 'clean' ? '100% Verified Clean / Low Risk' : verdict === 'suspicious' ? 'Under Review: Tricky / Policy Warning' : 'Red Alert: High-Risk Phishing & Scam Detected'
+  const summary = hasSafeOverride ? 'All three authentication signatures passed and no phishing URL or extortion indicators were detected.' : hasBecReviewOverride ? 'Authentication passed, but reply-to or financial urgency signals suggest a tricky business email compromise attempt.' : hasHardCriticalSignal ? 'Authentication or destination signals indicate a critical scam. Do not engage, pay, or open links.' : extortion ? 'Do not engage, pay, or open links. Preserve the message as evidence, report it, and secure any exposed accounts.' : verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malicious social-engineering patterns.'
   return { valid: true, score, verdict, headline, summary, auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)] }
 }
 
