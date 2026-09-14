@@ -1,6 +1,6 @@
 'use client'
 
-import { FormEvent, useMemo, useState } from 'react'
+import { FormEvent, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -180,6 +180,21 @@ export default function Page() {
   const [notice, setNotice] = useState('')
   const [sent, setSent] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [booting, setBooting] = useState(true)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setBooting(false), 1850)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const stars = useMemo(() => Array.from({ length: 64 }, (_, index) => ({
+    x: `${(index * 37) % 100}%`,
+    y: `${(index * 53) % 100}%`,
+    size: `${index % 9 === 0 ? 3 : index % 3 === 0 ? 2 : 1}px`,
+    delay: `${-((index * 1.7) % 12)}s`,
+    duration: `${9 + (index % 8) * 2}s`,
+    color: index % 7 === 0 ? '#FEF3C7' : index % 3 === 0 ? '#FFFFFF' : '#06B6D4',
+  })), [])
 
   const lines = useMemo(() => ['Parsing SPF, DKIM, and DMARC cryptographic signatures...', 'Executing VirusTotal & Google Safe Browsing database lookup...', 'Running NLP heuristics for social engineering indicators...', 'Calculating unified security confidence rating...'], [])
   const runAudit = () => {
@@ -197,8 +212,9 @@ export default function Page() {
   const submitContact = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setSent(true) }
   const tone = analysis?.verdict === 'clean' ? 'success' : analysis?.verdict === 'suspicious' ? 'warning' : 'danger'
 
-  return <main className="relative min-h-screen overflow-hidden bg-background text-foreground">
-    <div aria-hidden="true" className="cyber-space"><span className="comet comet-one" /><span className="comet comet-two" /><span className="comet comet-three" /><span className="comet comet-four" /><span className="dust-field"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></span></div>
+  return <main className={`relative min-h-screen overflow-hidden bg-background text-foreground ${booting ? 'is-booting' : 'is-ready'}`}>
+    <div aria-hidden="true" className="cyber-space"><span className="comet comet-one" /><span className="comet comet-two" /><span className="comet comet-three" /><span className="comet comet-four" /><span className="dust-field">{stars.map((star, index) => <i key={index} style={{ '--x': star.x, '--y': star.y, '--size': star.size, '--delay': star.delay, '--duration': star.duration, '--star-color': star.color } as React.CSSProperties} />)}</span></div>
+    {booting && <div className="boot-screen" role="status" aria-label="Initializing Verifi.ai security engine"><div className="boot-orbit"><div className="boot-shield"><ShieldCheck /></div><span className="boot-trace boot-trace-one" /><span className="boot-trace boot-trace-two" /><span className="boot-flare" /></div><div className="boot-label">Initializing secure intelligence</div><div className="boot-progress"><span /></div></div>}
     <header className="sticky top-0 z-50 border-b border-border/70 bg-background/90 backdrop-blur-xl"><div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4 lg:px-8">
       <a href="#top" className="flex items-center gap-3"><span className="brand-mark"><ShieldCheck className="size-5" /></span><span className="font-mono text-lg font-bold tracking-tight">Verifi<span className="text-primary">.ai</span></span><span className="hidden rounded-full border border-primary/30 bg-primary/10 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-primary sm:inline-flex">v3.0 engine active</span></a>
       <nav className="hidden items-center gap-7 text-xs text-muted-foreground lg:flex"><a href="#scanner" className="transition-colors hover:text-primary">Scanner Workspace</a><a href="#feeds" className="transition-colors hover:text-primary">Threat Intelligence</a><a href="#examples" className="transition-colors hover:text-primary">Phishing Examples</a><a href="#api" className="transition-colors hover:text-primary">API Docs</a><a href="#contact" className="transition-colors hover:text-primary">Contact</a></nav>
