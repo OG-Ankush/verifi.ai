@@ -39,6 +39,8 @@ type Analysis = {
   headline: string
   summary: string
   auth: { spf: boolean | null; dkim: boolean | null; dmarc: boolean | null }
+  authMessage?: string
+  authProvided?: boolean
   typosquat: boolean
   disposable: boolean
   urgency: number
@@ -57,6 +59,8 @@ const samples = {
 
 function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const text = input.toLowerCase()
+  const hasHeaders = input.includes('Authentication-Results:') || input.includes('Received:')
+  const authMessage = hasHeaders ? undefined : "Plain text analyzed. For cryptographic verification, paste 'Show Original' headers."
   const matchSignal = (name: string) => text.match(new RegExp(`${name}\\s*=\\s*(pass|fail|softfail|none)`))?.[1]
   const spfSignal = matchSignal('spf')
   const dkimSignal = matchSignal('dkim')
@@ -70,11 +74,13 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const flags: string[] = []
   const deduct = (amount: number, flag: string) => { score -= amount; flags.push(flag) }
 
-  if (spfSignal === 'fail' || spfSignal === 'softfail') deduct(15, 'SPF verification failed')
-  if (!spfSignal) deduct(10, 'SPF signal missing')
-  if (dkimSignal === 'fail') deduct(15, 'DKIM signature mismatch')
-  if (!dkimSignal) deduct(10, 'DKIM signal missing')
-  if (dmarcSignal !== 'pass') deduct(35, 'DMARC alignment failed or missing')
+  if (hasHeaders) {
+    if (spfSignal === 'fail' || spfSignal === 'softfail') deduct(15, 'SPF verification failed')
+    if (!spfSignal) deduct(10, 'SPF signal missing')
+    if (dkimSignal === 'fail') deduct(15, 'DKIM signature mismatch')
+    if (!dkimSignal) deduct(10, 'DKIM signal missing')
+    if (dmarcSignal !== 'pass') deduct(35, 'DMARC alignment failed or missing')
+  }
 
   const fromDomains = [...text.matchAll(/(?:from|reply-to|return-path):[^\\n]*?@([\\w.-]+)/g)].map((entry) => entry[1].replace(/[>),.;]+$/, ''))
   const fromDomain = fromDomains[0]
@@ -89,7 +95,7 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const urgency = urgencyTerms.filter((term) => text.includes(term)).length
   const financial = financialTerms.filter((term) => text.includes(term)).length
   if (urgency > 0) deduct(20, 'Urgency and threat language detected')
-  if (financial > 0 && auth.spf !== true && auth.dkim !== true) deduct(20, 'Financial exploitation language lacks authentication')
+  if (hasHeaders && financial > 0 && auth.spf !== true && auth.dkim !== true) deduct(20, 'Financial exploitation language lacks authentication')
 
   const links = [...text.matchAll(/https?:\/\/[^\s)>]+/g)].map((item) => item[0].replace(/[.,]+$/, ''))
   let insecure = 0
@@ -109,7 +115,7 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
     score, verdict,
     headline: verdict === 'clean' ? 'Verified Clean' : verdict === 'suspicious' ? 'Policy Warning' : 'Critical Phishing Threat',
     summary: verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malware delivery patterns.',
-    auth, typosquat, disposable: /mailinator|tempmail|guerrillamail|10minutemail/.test(text), urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)],
+    auth, authMessage, authProvided: hasHeaders, typosquat, disposable: /mailinator|tempmail|guerrillamail|10minutemail/.test(text), urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)],
   }
 }
 
@@ -176,7 +182,7 @@ function PhoneIcon() { return <span className="font-mono text-xs">TEL</span> }
 function Metric({ icon: Icon, value, label }: { icon: typeof Activity; value: string; label: string }) { return <div className="metric-card"><Icon className="size-5 text-primary" /><strong className="mt-4 font-mono text-2xl">{value}</strong><span className="text-xs text-muted-foreground">{label}</span></div> }
 function Results({ analysis, tone, onDownload, onCopy }: { analysis: Analysis; tone: string; onDownload: () => void; onCopy: () => void }) {
   const circumference = 2 * Math.PI * 47
-  return <div className="results-wrap"><div className="flex flex-col justify-between gap-6 lg:flex-row"><div className="flex items-center gap-5"><div className={`score-ring ${tone}`} style={{ '--score': `${analysis.score}`, '--circumference': circumference } as React.CSSProperties}><svg viewBox="0 0 110 110"><circle className="ring-track" cx="55" cy="55" r="47" /><circle className="ring-value" cx="55" cy="55" r="47" /></svg><span><b>{analysis.score}</b><small>/ 100</small></span></div><div><div className={`verdict-label ${tone}`}>{analysis.verdict === 'clean' ? 'low risk' : analysis.verdict === 'suspicious' ? 'review recommended' : 'high confidence threat'}</div><h3 className="mt-2 font-mono text-2xl font-semibold">{analysis.headline}</h3><p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">{analysis.summary}</p></div></div><div className="flex gap-2 self-start"><button onClick={onDownload} className="icon-button" title="Download audit report"><Download className="size-4" /></button><button onClick={onCopy} className="icon-button" title="Copy shareable link"><Clipboard className="size-4" /></button></div></div><div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><MatrixCard title="Authentication" icon={LockKeyhole}><Signal label="SPF" value={analysis.auth.spf === null ? 'N/A' : analysis.auth.spf ? 'PASS' : 'FAIL'} good={analysis.auth.spf === true} /><Signal label="DKIM" value={analysis.auth.dkim === null ? 'N/A' : analysis.auth.dkim ? 'PASS' : 'FAIL'} good={analysis.auth.dkim === true} /><Signal label="DMARC" value={analysis.auth.dmarc === null ? 'N/A' : analysis.auth.dmarc ? 'PASS' : 'FAIL'} good={analysis.auth.dmarc === true} /></MatrixCard><MatrixCard title="Identity reputation" icon={ShieldCheck}><Signal label="Typosquatting" value={analysis.typosquat ? 'DETECTED' : 'CLEAR'} good={!analysis.typosquat} /><Signal label="Disposable email" value={analysis.disposable ? 'DETECTED' : 'CLEAR'} good={!analysis.disposable} /><Signal label="Entity confidence" value={analysis.typosquat ? 'LOW' : 'HIGH'} good={!analysis.typosquat} /></MatrixCard><MatrixCard title="Intent analysis" icon={Sparkles}><Signal label="Urgency markers" value={`${analysis.urgency} found`} good={analysis.urgency === 0} /><Signal label="Financial markers" value={`${analysis.financial} found`} good={analysis.financial === 0} /><Signal label="NLP risk" value={analysis.urgency + analysis.financial > 2 ? 'ELEVATED' : 'LOW'} good={analysis.urgency + analysis.financial <= 2} /></MatrixCard><MatrixCard title="URL sandbox" icon={Globe2}><Signal label="Links extracted" value={`${analysis.links.length}`} good={!analysis.links.length || analysis.redirectRisk === 0} /><Signal label="TLS / SSL" value={analysis.insecure ? 'INSECURE' : 'VALID'} good={!analysis.insecure} /><Signal label="Redirect risk" value={analysis.redirectRisk ? 'HIGH' : 'LOW'} good={!analysis.redirectRisk} /></MatrixCard></div>{analysis.flags.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{analysis.flags.map((flag) => <span className="flag-chip" key={flag}><AlertTriangle className="size-3" />{flag}</span>)}</div>}</div>
+  return <div className="results-wrap"><div className="flex flex-col justify-between gap-6 lg:flex-row"><div className="flex items-center gap-5"><div className={`score-ring ${tone}`} style={{ '--score': `${analysis.score}`, '--circumference': circumference } as React.CSSProperties}><svg viewBox="0 0 110 110"><circle className="ring-track" cx="55" cy="55" r="47" /><circle className="ring-value" cx="55" cy="55" r="47" /></svg><span><b>{analysis.score}</b><small>/ 100</small></span></div><div><div className={`verdict-label ${tone}`}>{analysis.verdict === 'clean' ? 'low risk' : analysis.verdict === 'suspicious' ? 'review recommended' : 'high confidence threat'}</div><h3 className="mt-2 font-mono text-2xl font-semibold">{analysis.headline}</h3><p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">{analysis.summary}</p></div></div><div className="flex gap-2 self-start"><button onClick={onDownload} className="icon-button" title="Download audit report"><Download className="size-4" /></button><button onClick={onCopy} className="icon-button" title="Copy shareable link"><Clipboard className="size-4" /></button></div></div><div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><MatrixCard title="Authentication" icon={LockKeyhole}><Signal label="SPF" value={!analysis.authProvided ? 'NOT PROVIDED' : analysis.auth.spf === null ? 'N/A' : analysis.auth.spf ? 'PASS' : 'FAIL'} good={analysis.auth.spf === true} /><Signal label="DKIM" value={!analysis.authProvided ? 'NOT PROVIDED' : analysis.auth.dkim === null ? 'N/A' : analysis.auth.dkim ? 'PASS' : 'FAIL'} good={analysis.auth.dkim === true} /><Signal label="DMARC" value={!analysis.authProvided ? 'NOT PROVIDED' : analysis.auth.dmarc === null ? 'N/A' : analysis.auth.dmarc ? 'PASS' : 'FAIL'} good={analysis.auth.dmarc === true} />{analysis.authMessage && <p className="border-t border-border pt-3 text-[10px] leading-4 text-muted-foreground">{analysis.authMessage}</p>}</MatrixCard><MatrixCard title="Identity reputation" icon={ShieldCheck}><Signal label="Typosquatting" value={analysis.typosquat ? 'DETECTED' : 'CLEAR'} good={!analysis.typosquat} /><Signal label="Disposable email" value={analysis.disposable ? 'DETECTED' : 'CLEAR'} good={!analysis.disposable} /><Signal label="Entity confidence" value={analysis.typosquat ? 'LOW' : 'HIGH'} good={!analysis.typosquat} /></MatrixCard><MatrixCard title="Intent analysis" icon={Sparkles}><Signal label="Urgency markers" value={`${analysis.urgency} found`} good={analysis.urgency === 0} /><Signal label="Financial markers" value={`${analysis.financial} found`} good={analysis.financial === 0} /><Signal label="NLP risk" value={analysis.urgency + analysis.financial > 2 ? 'ELEVATED' : 'LOW'} good={analysis.urgency + analysis.financial <= 2} /></MatrixCard><MatrixCard title="URL sandbox" icon={Globe2}><Signal label="Links extracted" value={`${analysis.links.length}`} good={!analysis.links.length || analysis.redirectRisk === 0} /><Signal label="TLS / SSL" value={analysis.insecure ? 'INSECURE' : 'VALID'} good={!analysis.insecure} /><Signal label="Redirect risk" value={analysis.redirectRisk ? 'HIGH' : 'LOW'} good={!analysis.redirectRisk} /></MatrixCard></div>{analysis.flags.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{analysis.flags.map((flag) => <span className="flag-chip" key={flag}><AlertTriangle className="size-3" />{flag}</span>)}</div>}</div>
 }
 function MatrixCard({ title, icon: Icon, children }: { title: string; icon: typeof Activity; children: React.ReactNode }) { return <div className="matrix-card"><div className="flex items-center gap-2 border-b border-border pb-3 text-xs font-semibold"><Icon className="size-4 text-primary" />{title}</div><div className="mt-3 flex flex-col gap-3">{children}</div></div> }
 function Signal({ label, value, good }: { label: string; value: string; good: boolean }) { return <div className="flex items-center justify-between gap-2"><span className="text-[10px] text-muted-foreground">{label}</span><span className={`signal ${good ? 'good' : 'bad'}`}>{good ? <Check className="size-3" /> : <AlertTriangle className="size-3" />}{value}</span></div> }
