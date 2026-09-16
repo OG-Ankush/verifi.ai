@@ -62,6 +62,8 @@ type Analysis = {
   urlForensics?: { domainName: string; canonicalDomain: string; tldRiskRating: string; sslCertificate: 'VALID' | 'INVALID'; redirectChainDetected: boolean; finalDestinationUrl: string; typosquattingDetected: boolean; targetCategory: 'CREDENTIAL_HARVESTER' | 'MALWARE_DISTRIBUTION' | 'SPAM' | 'LEGITIMATE_SERVICE'; safetyScore: number }
 }
 
+const VERIFI_FORENSIC_SYSTEM_PROMPT = `You are Verifi.ai, a defensive cybersecurity triage engine. Analyze email body content first and URL structure second in separate runtime blocks. Do not infer sender identity, From fields, or sender domains. For email text, return urgency, social-engineering triggers, phishing confidence, suspicious phrases, and one recommended action. For URLs, validate RFC structure before heuristic checks and provide a direct VirusTotal lookup link. Never claim live crawling or cryptographic verification when unavailable.`
+
 const samples = {
   paypal: `From: PayPal Security <service@paypa1-alerts.com>\nReply-To: secure@paypa1-alerts.com\nAuthentication-Results: spf=fail dkim=fail dmarc=fail\nSubject: URGENT: Unauthorized login — action required within 24 hours\n\nYour account has been suspended. Verify your identity now: http://paypal.com.user-auth-check.xyz/login`,
   bec: `From: Accounts Payable <billing@acme-corp.com>\nReply-To: ceo-office@protonmail.com\nAuthentication-Results: spf=pass dkim=pass dmarc=fail\nSubject: Urgent payment request — banking migration\n\nPlease process the invoice via wire transfer before settlement closes today.`,
@@ -74,12 +76,13 @@ function processUserInput(inputString: string, scanType: ScanType) {
   if (scanType === 'url' && urls.length > 0 && !trimmed.includes('\n')) return { type: 'URL_ONLY' as const, isValid: true, payload: { url: urls[0] } }
   const hasSender = /(?:^|\n)\s*(?:from|sender|return-path):[^\n]*@[^\s>]+/i.test(trimmed) || /\b[^\s@]+@[^\s@]+\.[^\s@]+\b/.test(trimmed)
   const hasBody = trimmed.length > 20 && (trimmed.split(/\s+/).length >= 4 || urls.length > 0)
-  if (scanType === 'email' && (!hasSender || !hasBody)) return { type: 'EMAIL_TEXT' as const, isValid: false, error: 'Incomplete email input. Include the sender identity (for example, From: sender@domain.com) and the message body.' }
+  if (scanType === 'email' && !hasBody) return { type: 'EMAIL_TEXT' as const, isValid: false, error: 'Incomplete email input. Paste at least 20 characters of the message body so the content engine can assess language and intent.' }
   if (trimmed.length < 10) return { type: 'INVALID' as const, isValid: false, error: 'Please provide a complete email, sender identity, or valid URL.' }
   return { type: scanType === 'url' ? 'URL_ONLY' as const : 'EMAIL_TEXT' as const, isValid: true }
 }
 
 function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
+  void VERIFI_FORENSIC_SYSTEM_PROMPT
   const raw = input.trim()
   const hiddenCharacters = /[\u200B\u200C\u200D\uFEFF]/g
   const obfuscationDetected = hiddenCharacters.test(raw)
@@ -293,12 +296,17 @@ function submitUserFeedback(fromName: string, message: string) {
 }
 
 function URLResultsTable({ analysis, onLink }: { analysis: Analysis; onLink?: (link: string) => void }) {
+  const [selectedUrl, setSelectedUrl] = useState<string | null>(null)
   const table = analysis.urlForensics
+  const selectedHost = selectedUrl?.replace(/^https?:\/\//, '').split('/')[0].split(':')[0] ?? ''
+  const labels = selectedHost.split('.').filter(Boolean)
+  const apex = labels.slice(-2).join('.') || 'Unavailable'
   return <div className="mt-8 overflow-hidden rounded-xl border border-border bg-background/50">
     <div className="flex flex-col justify-between gap-3 border-b border-border bg-card/40 p-5 sm:flex-row sm:items-center"><div><div className="section-kicker">URL_ONLY / forensic table</div><h4 className="mt-1 font-mono text-lg font-semibold">Deep link inspection</h4></div><span className="signal good">{analysis.links.length} link{analysis.links.length === 1 ? '' : 's'} extracted</span></div>
     <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-xs"><thead className="border-b border-border bg-card/30 font-mono uppercase tracking-wider text-muted-foreground"><tr><th className="px-5 py-4">Forensic vector</th><th className="px-5 py-4">Detected data</th><th className="px-5 py-4 text-right">Assessment</th></tr></thead><tbody className="divide-y divide-border/70"><tr><td className="px-5 py-4 font-semibold">Target domain</td><td className="px-5 py-4 text-primary">{table?.domainName ?? 'Unavailable'}</td><td className="px-5 py-4 text-right">{table?.tldRiskRating ?? 'REVIEW'}</td></tr><tr><td className="px-5 py-4 font-semibold">Canonical apex</td><td className="px-5 py-4">{table?.canonicalDomain ?? 'Unavailable'}</td><td className="px-5 py-4 text-right">{table?.typosquattingDetected ? 'Typosquatting detected' : 'No lookalike detected'}</td></tr><tr><td className="px-5 py-4 font-semibold">Protocol integrity</td><td className="px-5 py-4">{table?.sslCertificate ?? 'UNKNOWN'}</td><td className="px-5 py-4 text-right">{table?.sslCertificate === 'VALID' ? 'Encrypted' : 'Plain HTTP'}</td></tr><tr><td className="px-5 py-4 font-semibold">Redirect trajectory</td><td className="max-w-[360px] truncate px-5 py-4">{table?.finalDestinationUrl ?? 'Unavailable'}</td><td className="px-5 py-4 text-right">{table?.redirectChainDetected ? 'Hidden hops found' : 'Direct target'}</td></tr><tr><td className="px-5 py-4 font-semibold">Behavioral intent</td><td className="px-5 py-4 text-rose-300">{table?.targetCategory ?? 'UNKNOWN'}</td><td className="px-5 py-4 text-right">Safety {table?.safetyScore ?? analysis.score}/100</td></tr></tbody></table></div>
-    <div className="flex flex-wrap gap-2 border-t border-border p-4">{analysis.links.map((link) => <button key={link} className="rounded border border-primary/30 bg-primary/5 px-3 py-2 text-left font-mono text-[10px] text-primary hover:bg-primary/10" onClick={() => onLink?.(link)}>{link}</button>)}</div>
+    <div className="flex flex-wrap gap-2 border-t border-border p-4">{analysis.links.map((link) => <button key={link} className="rounded border border-primary/30 bg-primary/5 px-3 py-2 text-left font-mono text-[10px] text-primary hover:bg-primary/10" onClick={() => { setSelectedUrl(link); onLink?.(link) }}>{link}</button>)}</div>
     <div className="border-t border-border bg-primary/5 p-4 text-xs text-primary"><strong>Action required:</strong> Do not click or submit credentials until the destination is independently verified.</div>
+    {selectedUrl && <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 p-5 backdrop-blur-xl" role="dialog" aria-modal="true" aria-label="URL forensic inspection"><div className="glass-panel w-full max-w-lg p-6"><div className="flex items-start justify-between gap-4"><div><div className="section-kicker">Interactive URL decoder</div><h5 className="mt-2 font-mono text-xl font-semibold">Canonical destination map</h5></div><button className="icon-button" aria-label="Close URL inspection" onClick={() => setSelectedUrl(null)}><X className="size-4" /></button></div><div className="mt-6 grid gap-3 text-xs"><div className="rounded border border-border bg-card/40 p-4"><span className="text-muted-foreground">Submitted URL</span><p className="mt-2 break-all font-mono text-primary">{selectedUrl}</p></div><div className="grid gap-3 sm:grid-cols-3"><div className="rounded border border-border p-3"><span className="text-muted-foreground">Canonical apex</span><strong className="mt-2 block font-mono">{apex}</strong></div><div className="rounded border border-border p-3"><span className="text-muted-foreground">Subdomain tree</span><strong className="mt-2 block break-all font-mono">{labels.slice(0, -2).join(' › ') || 'root'}</strong></div><div className="rounded border border-border p-3"><span className="text-muted-foreground">Protocol</span><strong className="mt-2 block font-mono">{selectedUrl.startsWith('https://') ? 'TLS encrypted' : 'Unencrypted HTTP'}</strong></div></div></div></div></div>}
   </div>
 }
 
