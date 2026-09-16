@@ -56,6 +56,10 @@ type Analysis = {
   staleHeader: boolean
   homographDetected: boolean
   selectedLink?: string
+  inputType?: 'EMAIL_TEXT' | 'URL_ONLY' | 'INVALID'
+  senderIdentity?: { rawSenderString: string; domainEvaluated: string; isFreeProvider: boolean; displayNameSpoofRisk: 'HIGH' | 'MEDIUM' | 'LOW'; domainAlignment: 'MATCH' | 'MISMATCH' | 'SUSPICIOUS'; senderTrustScore: number; senderVerdictSummary: string }
+  contentAnalysis?: { urgencyLevel: 'CRITICAL' | 'HIGH' | 'MODERATE' | 'LOW'; psychologicalTriggers: string[]; bodyTrustScore: number; phishingIndicators: string[] }
+  urlForensics?: { domainName: string; canonicalDomain: string; tldRiskRating: string; sslCertificate: 'VALID' | 'INVALID'; redirectChainDetected: boolean; finalDestinationUrl: string; typosquattingDetected: boolean; targetCategory: 'CREDENTIAL_HARVESTER' | 'MALWARE_DISTRIBUTION' | 'SPAM' | 'LEGITIMATE_SERVICE'; safetyScore: number }
 }
 
 const samples = {
@@ -150,6 +154,15 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const hasSafeOverride = hasPassedAuth && !hasDeceptiveUrl && !extortion && !brandImpersonation && !imagePhishing && !obfuscationDetected && !staleHeader && !bec && !credential && !urgency
   const hasBecReviewOverride = hasPassedAuth && (hasMismatchedReplyTo || hasFinancialUrgency || (softfailSpf && urgency) || imagePhishing)
   const hasCriticalOverride = brandImpersonation || extortion || hasFailedAuth || hasDeceptiveUrl
+  const inputType = links.length && !hasSenderIdentifier ? 'URL_ONLY' : hasSenderIdentifier ? 'EMAIL_TEXT' : 'INVALID'
+  const senderMatch = normalized.match(/(?:from|sender):\s*([^\n]+)/i)?.[1]?.trim() ?? ''
+  const senderDomain = senderMatch.match(/@([\w.-]+)/)?.[1] ?? ''
+  const isFreeProvider = /^(gmail|yahoo|hotmail|outlook)\./i.test(senderDomain)
+  const senderIdentity = hasSenderIdentifier ? { rawSenderString: senderMatch, domainEvaluated: senderDomain, isFreeProvider, displayNameSpoofRisk: brandImpersonation || typosquat ? 'HIGH' as const : hasMismatchedReplyTo ? 'MEDIUM' as const : 'LOW' as const, domainAlignment: hasMismatchedReplyTo || typosquat ? 'MISMATCH' as const : 'MATCH' as const, senderTrustScore: Math.max(0, Math.min(100, 100 - (typosquat ? 50 : 0) - (hasMismatchedReplyTo ? 25 : 0) - (isFreeProvider ? 10 : 0))), senderVerdictSummary: brandImpersonation ? 'The display identity claims a corporate brand while originating from a free personal mailbox.' : hasMismatchedReplyTo ? 'Reply routing does not align with the visible sender domain.' : 'The visible sender domain is structurally aligned with the message.' } : undefined
+  const contentAnalysis = { urgencyLevel: urgency >= 2 || extortion ? 'CRITICAL' as const : urgency ? 'HIGH' as const : financial ? 'MODERATE' as const : 'LOW' as const, psychologicalTriggers: [...(urgency ? ['Scarcity'] : []), ...(credential || brandImpersonation ? ['Authority Impersonation'] : []), ...(extortion || financial ? ['Financial Threat'] : [])], bodyTrustScore: Math.max(0, Math.min(100, score)), phishingIndicators: flags.filter((flag) => /phishing|credential|spoof|imperson|deceptive|extortion/i.test(flag)) }
+  const firstLink = links[0]
+  const firstHost = firstLink?.replace(/^https?:\/\//, '').split('/')[0].split(':')[0] ?? ''
+  const urlForensics = firstLink ? { domainName: firstHost, canonicalDomain: firstHost.split('.').slice(-2).join('.'), tldRiskRating: /\.(xyz|top|tk|click|gq)$/i.test(firstHost) ? 'HIGH_RISK_TLD' : 'STANDARD_TLD', sslCertificate: firstLink.startsWith('https://') ? 'VALID' as const : 'INVALID' as const, redirectChainDetected: redirectRisk > 0, finalDestinationUrl: firstLink, typosquattingDetected: typosquat || homographDetected, targetCategory: credential || hasDeceptiveUrl ? 'CREDENTIAL_HARVESTER' as const : 'LEGITIMATE_SERVICE' as const, safetyScore: Math.max(0, Math.min(100, 100 - redirectRisk * 30 - (homographDetected ? 50 : 0))) } : undefined
 
   if (hasSafeOverride) score = 100
   else if (brandImpersonation) score = 25
@@ -161,7 +174,7 @@ function analyzeSecurityPayload(input: string, scanType: ScanType): Analysis {
   const verdict: Verdict = hasSafeOverride ? 'clean' : hasBecReviewOverride ? 'suspicious' : hasCriticalOverride || score < 45 ? 'critical' : score >= 85 ? 'clean' : 'suspicious'
   const headline = hasSafeOverride ? 'VERIFIED SAFE' : hasBecReviewOverride ? 'UNDER REVIEW: TRICKY BEC SUSPECT' : hasHardCriticalSignal ? 'CRITICAL SCAM DETECTED' : extortion ? 'CRITICAL: DIRECT EXTORTION & CYBER-BLACKMAIL DETECTED' : verdict === 'clean' ? '100% Verified Clean / Low Risk' : verdict === 'suspicious' ? 'Under Review: Tricky / Policy Warning' : 'Red Alert: High-Risk Phishing & Scam Detected'
   const summary = hasSafeOverride ? 'All three authentication signatures passed and no phishing URL or extortion indicators were detected.' : hasBecReviewOverride ? 'Authentication passed, but reply-to or financial urgency signals suggest a tricky business email compromise attempt.' : hasHardCriticalSignal ? 'Authentication or destination signals indicate a critical scam. Do not engage, pay, or open links.' : extortion ? 'Do not engage, pay, or open links. Preserve the message as evidence, report it, and secure any exposed accounts.' : verdict === 'clean' ? 'Signals align with a trusted sender and no active threat indicators were detected.' : verdict === 'suspicious' ? 'Mixed signals require analyst review before you trust this payload.' : 'Multiple high-confidence indicators match spoofing, phishing, or malicious social-engineering patterns.'
-  return { valid: true, score, verdict, headline: brandImpersonation ? 'CRITICAL RED ALERT: BRAND IMPERSONATION' : headline, summary: brandImpersonation ? 'Corporate display name sending from a free personal inbox. Verify through an independent channel.' : summary, auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)], obfuscationDetected, imagePhishing, brandImpersonation, staleHeader, homographDetected }
+  return { valid: true, score, verdict, headline: brandImpersonation ? 'CRITICAL RED ALERT: BRAND IMPERSONATION' : headline, summary: brandImpersonation ? 'Corporate display name sending from a free personal inbox. Verify through an independent channel.' : summary, auth, authMessage, authProvided: hasHeaders, typosquat, disposable, urgency, financial, links, insecure, redirectRisk, flags: [...new Set(flags)], obfuscationDetected, imagePhishing, brandImpersonation, staleHeader, homographDetected, inputType, senderIdentity, contentAnalysis, urlForensics }
 }
 
 
